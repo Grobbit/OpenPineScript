@@ -25,8 +25,9 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-
-const ROOT = path.resolve(__dirname, "../..");
+// ESM package (`"type": "module"`): `__dirname` is not defined under tsx/node.
+// The script is run as `tsx scripts/common/make-log-harness.ts`, so argv[1] is it.
+const ROOT = path.resolve(path.dirname(process.argv[1]), "../..");
 const CONFORMANCE = path.join(ROOT, "conformance");
 
 /**

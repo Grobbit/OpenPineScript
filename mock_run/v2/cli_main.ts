@@ -119,8 +119,8 @@ function parseArgs(argv: string[]): CliArgs {
 
     const rawTol = getFlag(args, "--tolerance");
     const tolerance = rawTol !== null ? parseFloat(rawTol) : 0.0001;
-    if (rawTol !== null && isNaN(tolerance)) {
-        console.error(`${C.Red}Error:${C.Reset} --tolerance must be a number (got "${rawTol}").`);
+    if (rawTol !== null && (!Number.isFinite(tolerance) || tolerance < 0)) {
+        console.error(`${C.Red}Error:${C.Reset} --tolerance must be a finite non-negative number (got "${rawTol}").`);
         process.exit(1);
     }
 
@@ -234,35 +234,69 @@ export function parseCsvTime(raw: string): number {
 }
 
 /** The bars of a data CSV's text. Throws CsvFormatError on a time it cannot read. */
+/** One CSV row, honouring `"quoted"` fields (a comma or `""` inside quotes). */
+function splitCsvRow(line: string): string[] {
+    const out: string[] = [];
+    let cur = "";
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (quoted) {
+            if (c === '"') {
+                if (line[i + 1] === '"') { cur += '"'; i++; }
+                else quoted = false;
+            } else cur += c;
+        } else if (c === '"' && cur.trim() === "") {
+            quoted = true; cur = "";
+        } else if (c === ",") {
+            out.push(cur.trim()); cur = "";
+        } else cur += c;
+    }
+    out.push(cur.trim());
+    return out;
+}
+
 export function parseCsv(content: string): Bar[] {
     const lines = content.trim().split(/\r?\n/);
     // Auto-detect header row
-    const start = lines[0].toLowerCase().includes("time") ? 1 : 0;
+    const hasHeader = lines.length > 0 && /[a-z]/i.test(lines[0]) && !/^[\d-]/.test(lines[0].trim());
+    const start = hasHeader ? 1 : 0;
+
+    // Map columns by header NAME when there is a header, so a
+    // `time,close,open,high,low,volume` file is not read positionally as OHLC.
+    const head = hasHeader ? splitCsvRow(lines[0]).map((h) => h.toLowerCase()) : [];
+    const col = (name: string, fallback: number): number => {
+        const i = head.indexOf(name);
+        return i >= 0 ? i : fallback;
+    };
+    const iTime = col("time", 0);
+    const iOpen = col("open", 1), iHigh = col("high", 2), iLow = col("low", 3);
+    const iClose = col("close", 4), iVol = col("volume", 5);
 
     const bars: Bar[] = [];
     for (let i = start; i < lines.length; i++) {
         const line = lines[i].trim();
         if (line.length === 0) continue;
-        const cols = line.split(",");
-        const close = parseFloat(cols[4]);
+        const cols = splitCsvRow(line);
+        const close = parseFloat(cols[iClose]);
         // A row whose close is not a number is not a bar (an unrecognised
         // header such as `Date,Open,...`): it has always been dropped, and is
         // dropped before its time is looked at.
         if (isNaN(close)) continue;
-        const time = parseCsvTime(cols[0]);
+        const time = parseCsvTime(cols[iTime]);
         if (!Number.isFinite(time)) {
             throw new CsvFormatError(
-                `line ${i + 1}: cannot read the time "${(cols[0] ?? "").trim()}". ` +
+                `line ${i + 1}: cannot read the time "${(cols[iTime] ?? "").trim()}". ` +
                 `Use ISO 8601 (2024-03-01T00:00:00Z), a date (2024-03-01), or Unix epoch seconds or milliseconds.`,
             );
         }
         bars.push({
             time,
-            open:   parseFloat(cols[1]),
-            high:   parseFloat(cols[2]),
-            low:    parseFloat(cols[3]),
+            open:   parseFloat(cols[iOpen]),
+            high:   parseFloat(cols[iHigh]),
+            low:    parseFloat(cols[iLow]),
             close,
-            volume: parseFloat(cols[5]) || 0,
+            volume: parseFloat(cols[iVol]) || 0,
         });
     }
     return bars;
@@ -636,7 +670,8 @@ export async function main(argv: string[] = process.argv) {
         const tvSummaryPath = cli.compareSummary ?? (cli.compareDir ? path.join(cli.compareDir, "summary.json")   : undefined);
 
         // The report lands in --out-dir if set, otherwise the compare source directory
-        const reportOutDir = cli.outDir ?? cli.outComparison ?? undefined;
+        // An explicit --out-comparison wins over --out-dir, as the help says.
+    const reportOutDir = cli.outComparison ?? cli.outDir ?? undefined;
 
         runComparison(
             {

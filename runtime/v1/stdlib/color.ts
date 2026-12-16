@@ -30,8 +30,12 @@ function gradient(
         const v = Number(val(value));
         const lo = Number(val(bottomValue));
         const hi = Number(val(topValue));
-        let from = String(val(bottomColor));
-        let to = String(val(topColor));
+        // `na` endpoints are NaN; String(NaN) is "NaN", not a colour.
+        const rawFrom = val(bottomColor), rawTo = val(topColor);
+        let from = rawFrom === null || rawFrom === undefined ? "" : String(rawFrom);
+        let to = rawTo === null || rawTo === undefined ? "" : String(rawTo);
+        // Both endpoints na: the gradient is na, not an invented colour.
+        if (!from.startsWith("#") && !to.startsWith("#")) return NaN as any;
         // An `na` endpoint is the other endpoint's colour, fully transparent
         // (TradingView capture, popular-author batch 2026-11-21); never hex.
         const isColor = (c: string): boolean => c.startsWith("#");
@@ -97,6 +101,8 @@ const color = {
         const t = Number(val(transp));
 
         if (!c.startsWith("#")) return "#000000"; // Fallback
+        // na / non-finite transparency is 0 (opaque), not `#112233NaN`.
+        if (!Number.isFinite(t)) return c.length === 9 ? `${c.substring(0, 7)}ff` : `${c}ff`;
 
         // 1. Calculate Alpha (0-255) from Transp (0-100)
         // Pine: 100 transp = 0 Alpha (Invisible)
@@ -137,8 +143,11 @@ const color = {
 
         // A fractional channel is truncated, as color.from_gradient's are: TradingView capture n175,
         // color.rgb(214 + 41 * 0.7, ...) = 242.7 -> 242, 228.6 -> 228 (plot colours, every bar).
-        const ch = (v: number) => toHex(Number.isFinite(v) ? Math.trunc(clamp(v, 0, 255)) : v);
-        return `#${ch(red)}${ch(grn)}${ch(blu)}${toHex(alpha)}`;
+        // na / non-finite channels are 0, not `v` — toHex(NaN) built `#NaN0000ff`.
+        const ch = (v: number) => toHex(Number.isFinite(v) ? Math.trunc(clamp(v, 0, 255)) : 0);
+        const a = Number.isFinite(trn) ? trn : 0;
+        const alpha2 = Math.round(255 * (1 - clamp(a, 0, 100) / 100));
+        return `#${ch(red)}${ch(grn)}${ch(blu)}${toHex(alpha2)}`;
     },
 
     /**

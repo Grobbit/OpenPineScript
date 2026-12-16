@@ -9,13 +9,18 @@
  */
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 
 describe("stdlib metadata", () => {
   it("is up to date with the stdlib sources", () => {
     let out = "";
     let failed = false;
     try {
-      out = execFileSync("npx", ["ts-node", "scripts/common/generate-metadata.ts", "--check"], {
+      // Launch ts-node through this node binary: `npx` is a shell shim and
+      // execFileSync cannot start it on Windows (ENOENT).
+      out = execFileSync(process.execPath,
+        [join(__dirname, "..", "..", "node_modules", "ts-node", "dist", "bin.js"),
+         "scripts/common/generate-metadata.ts", "--check"], {
         encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (e: any) {

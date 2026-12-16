@@ -264,11 +264,47 @@ export class V1ToJsVisitor extends AbstractParseTreeVisitor<string> {
   private shadowCounter = 0;
 
   /** The emitted name of a declaration that is a shadow, registered for the rest of its block. */
-  protected shadowedName(pineName: string, emitted: string): string {
+  protected shadowedName(pineName: string, _emitted?: string | null): string {
     this.shadowPending = false;
-    const renamed = `${emitted}$sh${this.shadowCounter++}`;
+    // Based on the raw emitted prefix, not on the name passed in: a nested
+    // block declaring the same name over an existing shadow must get its own
+    // series key rather than reusing the outer shadow's.
+    const renamed = `${this.PREFIX}${pineName}$sh${this.shadowCounter++}`;
     this.shadowNames.set(pineName, renamed);
     return renamed;
+  }
+
+  /**
+   * Whether this declaration sits inside a block whose name is already bound in
+   * an ENCLOSING scope (script scope, a function body, or an outer block).
+   *
+   * Such a declaration is ordinary Pine shadowing: a new local that must not
+   * share the outer variable's series key. Without renaming it, an inner
+   * `s = 2.0` emitted the same JS name and the same `ctx.new_var("opsv2_s")`
+   * slot as the outer `s`, silently overwriting the outer variable on every bar
+   * the block ran.
+   */
+  protected shadowsOuterBinding(pineName: string, ctx: SourceLocated): boolean {
+    // Inside a function body the series key is already function-qualified
+    // (`seriesKey`), and the JS binding is local to the emitted function, so a
+    // local there never aliases a script-scope variable.
+    if (this.fnDepth > 0) return false;
+    const cur = this.enclosingBlockSpan(ctx as any);
+    if (!cur) return false;             // script scope: an ordinary declaration
+    const scopes = this.scopes.scopesOf?.get(pineName);
+    if (!scopes?.length) return false;
+    return scopes.some((s) => s === null ||
+      (s.start <= cur.start && s.stop >= cur.stop && !(s.start === cur.start && s.stop === cur.stop)));
+  }
+
+  /** The token span of the innermost block (`local_stmts_multiline`/singleline) around ctx. */
+  private enclosingBlockSpan(ctx: any): { start: number; stop: number } | null {
+    for (let p = ctx?.parent; p; p = p.parent) {
+      if (!isRule(p, "Local_stmts_multilineContext") && !isRule(p, "Local_stmt_singlelineContext")) continue;
+      const start = p.start?.tokenIndex, stop = p.stop?.tokenIndex;
+      if (typeof start === "number" && typeof stop === "number") return { start, stop };
+    }
+    return null;
   }
 
   /** Depth of for-loop bodies currently being emitted. */
@@ -629,7 +665,12 @@ export class V1ToJsVisitor extends AbstractParseTreeVisitor<string> {
     const found = new Set<string>();
     const walk = (n: any): void => {
       if (!n) return;
-      if (isRule(n, "Fun_def_singlelineContext") || isRule(n, "Fun_def_multilineContext")) {
+      // A `method` definition wraps a `fun_def_stmt`/`fun_def_*`. Its name is
+      // the METHOD namespace only: plain calls of a built-in of the same name
+      // (`method fill(P this)` + `fill(1,2)`) must still reach the built-in,
+      // so a method's name is not collected here as a user function.
+      if ((isRule(n, "Fun_def_singlelineContext") || isRule(n, "Fun_def_multilineContext"))
+          && !isRule(n.parent, "Method_def_stmtContext")) {
         const name = n.id?.()?.getText?.();
         if (name) found.add(name);
       }
@@ -1013,7 +1054,7 @@ export class V1ToJsVisitor extends AbstractParseTreeVisitor<string> {
   // Handle: x = 1
   visitVar_def(ctx: Var_defContext): string {
     const pineName = ctx.id().getText();
-    const shadowed = this.shadowPending;
+    const shadowed = this.shadowPending || this.shadowsOuterBinding(pineName, ctx);
     this.shadowPending = false;
     let name = this.visit(ctx.id());
     // Read before the shadow is registered: the initialiser sees the OUTER one.
@@ -1070,9 +1111,12 @@ export class V1ToJsVisitor extends AbstractParseTreeVisitor<string> {
     // The registry NAMES are disambiguated too, not just the bindings, so two
     // throwaways never share one Series slot.
     const ids = ctx.ids_array().id().map(i => {
+        const pineName = i.getText();
+        const shadowed = this.shadowsOuterBinding(pineName, ctx);
         const name = this.visit(i);
         // Pine's throwaway convention is an identifier of underscores only.
-        return /^_+$/.test(i.getText()) ? `${name}$${this.anonCounter++}` : name;
+        if (/^_+$/.test(pineName)) return `${name}$${this.anonCounter++}`;
+        return shadowed ? this.shadowedName(pineName, name) : name;
     });
 
 
@@ -1410,9 +1454,13 @@ export class V1ToJsVisitor extends AbstractParseTreeVisitor<string> {
     for (let i = 0; i < rawBody.length; i++) {
         const char = rawBody[i];
 
-        // Skip through strings safely
+        // Skip through strings safely. A backslash ESCAPES the next character,
+        // so `"a\\"` ends at the second quote, not after it: checking only
+        // `rawBody[i - 1] !== '\\'` mis-read an escaped backslash as a live one
+        // and left the string open to the end of the body.
         if (inString) {
-            if (char === stringChar && rawBody[i - 1] !== '\\') inString = false;
+            if (char === '\\') { i++; continue; }
+            if (char === stringChar) inString = false;
             continue;
         }
         if (char === '"' || char === "'" || char === '`') {

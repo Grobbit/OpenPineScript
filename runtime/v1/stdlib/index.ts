@@ -114,18 +114,18 @@ function select(accept: (key: string) => boolean): Record<string, StdlibEntry> {
  * them.
  */
 export const BASE_REGISTRY: Record<string, StdlibEntry> =
-    select(key => !isV4Only(key) && !isV5Only(key) && !isV6Only(key));
+    nullProto(select(key => !isV4Only(key) && !isV5Only(key) && !isV6Only(key)));
 
 /** The v4-only names, kept aside so v4's view can add them back. */
 // Neither takes a v6-only key, even one whose ROOT is a v4 or v5 namespace:
 // `text.format_bold` is a member of v4's `text`, and selecting by root alone
 // made it spellable at v4 and v5.
 export const V4_NAMESPACE_REGISTRY: Record<string, StdlibEntry> =
-    select(key => isV4Only(key) && !isV6Only(key));
+    nullProto(select(key => isV4Only(key) && !isV6Only(key)));
 
 /** The v5-only names, kept aside so v5's view can add them back. */
 export const V5_NAMESPACE_REGISTRY: Record<string, StdlibEntry> =
-    select(key => isV5Only(key) && !isV6Only(key));
+    nullProto(select(key => isV5Only(key) && !isV6Only(key)));
 
 /**
  * Builds an alias table: each new spelling inherits its source entry wholesale.
@@ -161,7 +161,7 @@ function aliasesFrom(
      */
     implemented: Record<string, StdlibEntry> = {},
 ): Record<string, StdlibEntry> {
-    const out: Record<string, StdlibEntry> = {};
+    const out: Record<string, StdlibEntry> = Object.create(null);
 
     for (const { to, from, value } of renames) {
         if (implemented[to]) continue;
@@ -197,6 +197,20 @@ function without(view: Record<string, StdlibEntry>, removed: readonly string[]) 
     const out = { ...view };
     for (const name of removed) delete out[name];
     return out;
+}
+
+/**
+ * A registry view as a NULL-PROTOTYPE object.
+ *
+ * Every lookup is `registry[name]` or `name in registry`, and on an ordinary
+ * object those answer `Object.prototype` members too: `constructor`, `toString`,
+ * `valueOf`, `hasOwnProperty`, `__proto__`. Those names then skipped the
+ * "Undeclared identifier" check and emitted a read of an undefined JS binding
+ * (`opsv2_constructor`) that threw a ReferenceError on bar 1 instead of a
+ * compile-time error.
+ */
+function nullProto<T extends object>(view: T): T {
+    return Object.assign(Object.create(null), view);
 }
 
 export const V4_REGISTRY: Record<string, StdlibEntry> =
@@ -278,26 +292,26 @@ const V4_DISPLAY: Record<string, StdlibEntry> = Object.fromEntries(
     }),
 );
 
-export const V4_VIEW: Record<string, StdlibEntry> = {
+export const V4_VIEW: Record<string, StdlibEntry> = nullProto({
     ...without(BASE_REGISTRY, V4_REMOVED),
     ...without(V4_NAMESPACE_REGISTRY, CAST_KEYS),
     ...V4_REGISTRY,
     ...V4_CASTS,
     ...V4_FORMAT,
     ...V4_DISPLAY,
-};
+});
 
 export const V5_REGISTRY: Record<string, StdlibEntry> =
     aliasesFrom(V5_RENAMES, V4_VIEW, 5, V5_NAMESPACE_REGISTRY);
 
 /** What a v5 script may spell. */
-export const V5_VIEW: Record<string, StdlibEntry> = {
+export const V5_VIEW: Record<string, StdlibEntry> = nullProto({
     ...without(V4_VIEW, V5_REMOVED),
     ...without(V5_NAMESPACE_REGISTRY, CAST_KEYS),
     ...V5_REGISTRY,
     ...V4_CASTS,
     ...V5_CASTS,
-};
+});
 
 /**
  * The v6-only names, kept out of every earlier view and added back here.
@@ -306,7 +320,7 @@ export const V5_VIEW: Record<string, StdlibEntry> = {
  * that nothing implements yet is simply absent — rather than a registry entry
  * pointing at nothing, which would compile and then fail at run time.
  */
-export const V6_REGISTRY: Record<string, StdlibEntry> = select(isV6Only);
+export const V6_REGISTRY: Record<string, StdlibEntry> = nullProto(select(isV6Only));
 
 /**
  * What a v6 script may spell.
@@ -322,10 +336,10 @@ export const V6_REGISTRY: Record<string, StdlibEntry> = select(isV6Only);
  * NAME was taken away, which is why V6_REMOVED is empty rather than absent —
  * an empty list that is spread is a statement that the question was asked.
  */
-export const V6_VIEW: Record<string, StdlibEntry> = {
+export const V6_VIEW: Record<string, StdlibEntry> = nullProto({
     ...without(V5_VIEW, V6_REMOVED),
     ...V6_REGISTRY,
-};
+});
 
 /**
  * Every name the RUNTIME can resolve, at any version.
@@ -342,13 +356,13 @@ export const V6_VIEW: Record<string, StdlibEntry> = {
  * V4_REGISTRY so the FUNCTION wins, and ./inputs.ts gives that function a
  * `valueOf` returning the v4 constant so both readings survive.
  */
-export const REGISTRY: Record<string, StdlibEntry> = {
+export const REGISTRY: Record<string, StdlibEntry> = nullProto({
     ...GENERATED,
     ...V4_REGISTRY,
     ...V5_NAMESPACE_REGISTRY,
     ...V5_REGISTRY,
     ...V6_REGISTRY,
-};
+});
 
 /**
  * The view a given version writes against.

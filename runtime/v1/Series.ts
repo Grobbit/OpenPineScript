@@ -147,6 +147,23 @@ export class Series<T = any> {
         this._typeLocked = m.locked;
     }
 
+    /** The current head value, by reference (for a deep snapshot of `var` containers). */
+    public headValue(): T | null {
+        return this._val;
+    }
+
+    /**
+     * Replace the head value (and its buffer slot) with a snapshot copy.
+     *
+     * `restoreTo` only puts the reference back; when the head IS a mutable
+     * container (`var a = array.new()`), a tick that pushed into it mutated the
+     * snapshot's object too. Putting back a copy undoes that.
+     */
+    public restoreHeadTo(value: T | null): void {
+        if (this.buffer.length > 0) this.buffer[this.buffer.length - 1] = value;
+        this._val = value;
+    }
+
     /**
      * Primitive conversion.
      * Allows "series + 1" to work if T is number.

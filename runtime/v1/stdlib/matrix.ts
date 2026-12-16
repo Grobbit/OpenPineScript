@@ -401,6 +401,12 @@ export const matrix = {
         const m = mx(id, "reshape");
         const flat = m.flat();
         const r = Math.trunc(num(rows)), c = Math.trunc(num(columns));
+        // Both dims must be non-negative: with r = -2 and c = -3, r * c equals
+        // the element count and the check below passed, then Array.from made an
+        // empty 0x0 matrix and every element was discarded silently.
+        if (!(r >= 0) || !(c >= 0)) {
+            throw new Error(`matrix.reshape: rows and columns must not be negative (got ${r}x${c}).`);
+        }
         if (r * c !== flat.length) {
             throw new Error(
                 `matrix.reshape: cannot reshape ${flat.length} elements into ${r}x${c}`,
@@ -490,10 +496,13 @@ export const matrix = {
             Array.from({ length: size }, (_, j) => x[i].reduce((acc, v, k) => acc + v * y[k][j], 0)));
         let result: number[][] = Array.from({ length: size }, (_, i) => Array.from({ length: size }, (_, j) => (i === j ? 1 : 0)));
         let base = a.map(r => r.map(num));
+        // Plain arithmetic, not `p & 1` / `p >>= 1`: the bitwise operators
+        // coerce to int32, so any power >= 2^31 overflowed and collapsed the
+        // result to the identity (pow(2, 2147483648) returned 1).
         while (p > 0) {
-            if (p & 1) result = mul(result, base);
+            if (p % 2 === 1) result = mul(result, base);
             base = mul(base, base);
-            p >>= 1;
+            p = Math.floor(p / 2);
         }
         return tag(result);
     },
@@ -672,7 +681,7 @@ export const matrix = {
         const rows = rowsOf(m), cols = colsOf(m);
         if (rows === 0 || cols === 0) return 0;
 
-        const scale = Math.max(...m.flat().map(Math.abs), 1);
+        const scale = m.flat().reduce((a, x) => Math.max(a, Math.abs(x)), 1);
         const epsilon = scale * 1e-12;
 
         let rank = 0;
@@ -748,27 +757,55 @@ export const matrix = {
         const xs = finite(mx(id, "avg"));
         return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN;
     },
+    // Loops rather than spreads: `Math.max(...xs)` overflows the stack on a
+    // large matrix (>~125k elements).
     max: (id: any): number => {
         const xs = finite(mx(id, "max"));
-        return xs.length ? Math.max(...xs) : NaN;
+        if (!xs.length) return NaN;
+        let m = xs[0];
+        for (let i = 1; i < xs.length; i++) if (xs[i] > m) m = xs[i];
+        return m;
     },
     min: (id: any): number => {
         const xs = finite(mx(id, "min"));
-        return xs.length ? Math.min(...xs) : NaN;
+        if (!xs.length) return NaN;
+        let m = xs[0];
+        for (let i = 1; i < xs.length; i++) if (xs[i] < m) m = xs[i];
+        return m;
     },
 
     /** Sorts ROWS by the value in `column`, ascending unless told otherwise. */
     sort: (ctx: Context, id: any, column: any = 0, order: any = "ascending", sort_field?: any) => {
         const m = mx(id, "sort");
         const c = colsOf(m) === 0 ? 0 : index(Math.trunc(num(column) || 0), colsOf(m), "sort", "column");
-        const descending = String(val(order)) === "descending";
+        const descending = String(val(order)).includes("desc");
         // v6, April 2026: a matrix of objects sorts its rows by the column's
         // `sort_field`.
         if (byField(ctx, m.map(row => row[c]))) {
-            m.sort((a, b) => (descending ? -1 : 1)
-                * compareKeys(sortKey(a[c], sort_field), sortKey(b[c], sort_field)));
+            const keys = m.map(row => sortKey(row[c], sort_field));
+            const isNa = (k: any) => k === null || k === undefined || (typeof k === "number" && Number.isNaN(k));
+            const idx = keys.map((_, i) => i).sort((i, j) => {
+                const ni = isNa(keys[i]), nj = isNa(keys[j]);
+                if (ni || nj) return ni === nj ? i - j : ni ? 1 : -1;
+                return compareKeys(keys[i], keys[j]) || i - j;
+            });
+            const out = idx.map(i => m[i]);
+            m.length = 0;
+            m.push(...(descending ? out.reverse() : out));
             return;
         }
-        m.sort((a, b) => (descending ? num(b[c]) - num(a[c]) : num(a[c]) - num(b[c])));
+        // `compareKeys`, not `num(a[c]) - num(b[c])`: a string column returns
+        // NaN from that subtraction and was never sorted, and `na` cells stayed
+        // at their original row instead of moving last (ascending).
+        const keys = m.map(row => val(row[c]));
+        const isNa = (k: any) => k === null || k === undefined || (typeof k === "number" && Number.isNaN(k));
+        const idx = keys.map((_, i) => i).sort((i, j) => {
+            const ni = isNa(keys[i]), nj = isNa(keys[j]);
+            if (ni || nj) return ni === nj ? i - j : ni ? 1 : -1;
+            return compareKeys(keys[i], keys[j]) || i - j;
+        });
+        const out = idx.map(i => m[i]);
+        m.length = 0;
+        m.push(...(descending ? out.reverse() : out));
     },
 };

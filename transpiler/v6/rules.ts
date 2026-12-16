@@ -198,8 +198,11 @@ const UNIQUE_PARAMS_BY_CALLEE: Readonly<Record<string, readonly string[]>> = {
 
 /** Does `callee`'s parameter `name` take a unique type? Built-ins only. */
 export function isUniqueParam(callee: string, name: string): boolean {
-  return (UNIQUE_PARAMS_BY_CALLEE[callee] ?? []).includes(name)
-    || UNIQUE_PARAMS_BY_CALLEE["*"].includes(name);
+  // Own-property lookup: `toString`/`constructor`/`valueOf` are inherited from
+  // Object.prototype, and `.includes` on that function threw a raw TypeError.
+  const own = Object.prototype.hasOwnProperty.call(UNIQUE_PARAMS_BY_CALLEE, callee)
+    ? UNIQUE_PARAMS_BY_CALLEE[callee] : undefined;
+  return (own ?? []).includes(name) || UNIQUE_PARAMS_BY_CALLEE["*"].includes(name);
 }
 
 /**
@@ -257,6 +260,10 @@ export function isStaticallySeries(node: any, scopes: ScopeInfo): boolean {
     if (found || !x) return;
     const k = ruleName(x);
     if (k === "IdContext") {
+      // A keyword argument's NAME (`f(close = 1)` → `close`) is a parameter
+      // label, not a read of the numeric built-in `close`.
+      const parent: any = x.parent;
+      if (ruleName(parent) === "Kw_argContext" && parent.id?.() === x) return;
       const name = x.getText();
       // `mutated` is script scope; a function's own `len` is not that one.
       if (scopes.mutated.has(name) && !scopes.functionScoped.has(name)) { found = true; return; }

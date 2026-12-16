@@ -63,7 +63,8 @@ describe("the v5 corpus under v6", () => {
   });
 
   for (const f of files) {
-    const reason = KNOWN_INCOMPATIBLE[f];
+    // Keys are written with `/`; on Windows `join` gives `\`.
+    const reason = KNOWN_INCOMPATIBLE[f] ?? KNOWN_INCOMPATIBLE[f.replace(/\\/g, "/")];
     it(reason ? `${f} is rejected for its documented reason` : f, () => {
       const src = readFileSync(f, "utf8");
       // Only scripts v5 accepts say anything about v6. A script the engine

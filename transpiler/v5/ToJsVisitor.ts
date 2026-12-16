@@ -3166,9 +3166,14 @@ export class V5ToJsVisitor extends V4ToJsVisitor {
     const collection = this.visit(ctx.ternary_expr());
 
     this.loopDepth++;
+    // The IIFE is a function boundary: a suppression set by an enclosing
+    // statement-`if` inside a loop must not reach the body, or the body loses
+    // its `return` and the loop value is silently `na`.
+    const savedSuppress = this.suppressBlockReturn;
+    this.suppressBlockReturn = 0;
     let rawBody: string;
     try { rawBody = this.visit(ctx.stmts_block()); }
-    finally { this.loopDepth--; }
+    finally { this.loopDepth--; this.suppressBlockReturn = savedSuppress; }
 
     this.anonCounter = this.anonCounter || 0;
     const id = this.anonCounter++;
@@ -3309,7 +3314,10 @@ export class V5ToJsVisitor extends V4ToJsVisitor {
 
         if (!label) {
           // A switch that is ONLY a default has nothing to be an `else` of.
-          arms.push(arms.length ? `else ${body}` : body);
+          // A default that is not the last arm cannot use `else` (it would be
+          // `else if`, a syntax error); emit it as a guarded block instead so
+          // the generated JS is still valid.
+          arms.push(arms.length ? `if (true) ${body}` : body);
           continue;
         }
 

@@ -23,7 +23,7 @@ function val(v: any): number {
 // --- Helper Types ---
 interface BufferState { buffer: number[]; }
 interface SumState { buffer: number[]; sum: number; prevLength: number; counter: number; nanCount: number; }
-interface StdDevState { buffer: number[]; sum: number; sumSq: number; prevLength: number; counter: number; }
+interface StdDevState { buffer: number[]; sum: number; sumSq: number; prevLength: number; counter: number; nanCount: number; }
 interface WmaState { buffer: number[]; sum: number; numerator: number; counter: number; prevLength: number; }
 interface DequeState { buffer: number[]; dequeVals: number[]; dequeIdxs: number[]; globalIdx: number; prevLength: number; }
 /** ema/rma warm-up: the samples collected before the SMA seed is available. */
@@ -433,37 +433,38 @@ export function bb(ctx: Context, sourceInput: any, lengthInput: any, multInput: 
     const mult = val(multInput);
 
     const state = ctx.getPersistentState<StdDevState>(() => ({ 
-        buffer: [], sum: 0, sumSq: 0, prevLength: 0, counter: 0 
+        buffer: [], sum: 0, sumSq: 0, prevLength: 0, counter: 0, nanCount: 0 
     }));
 
     state.buffer.push(source);
 
-    if (length !== state.prevLength) {
-        state.sum = 0; state.sumSq = 0;
+    // Rebuild the sums from the window. An `na` in the source must not poison the
+    // running sums past the window that holds it: recount `na`s and return na
+    // while any is present, and rebuild immediately when one leaves (the old code
+    // only healed every 50 bars, so `ta.bb` stayed na for ~50 bars after a single na).
+    const rebuild = () => {
+        state.sum = 0; state.sumSq = 0; state.nanCount = 0;
         const start = Math.max(0, state.buffer.length - length);
         for (let i = start; i < state.buffer.length; i++) {
             const v = state.buffer[i];
+            if (Number.isNaN(v)) { state.nanCount++; continue; }
             state.sum += v; state.sumSq += (v * v);
         }
         state.prevLength = length;
         state.counter = 0;
+    };
+    if (length !== state.prevLength) {
+        rebuild();
     } else {
-        state.sum += source;
-        state.sumSq += (source * source);
+        if (!Number.isNaN(source)) { state.sum += source; state.sumSq += source * source; }
+        else state.nanCount++;
         if (state.buffer.length > length) {
             const exitIdx = state.buffer.length - 1 - length;
             const removed = state.buffer[exitIdx];
-            state.sum -= removed; state.sumSq -= (removed * removed);
+            if (Number.isNaN(removed)) state.nanCount--;
+            else { state.sum -= removed; state.sumSq -= (removed * removed); }
         }
-        if (++state.counter >= HEAL_VAR_INTERVAL) {
-            state.sum = 0; state.sumSq = 0;
-            const start = Math.max(0, state.buffer.length - length);
-            for (let i = start; i < state.buffer.length; i++) {
-                const v = state.buffer[i];
-                state.sum += v; state.sumSq += (v * v);
-            }
-            state.counter = 0;
-        }
+        if (state.nanCount > 0 || ++state.counter >= HEAL_VAR_INTERVAL) rebuild();
     }
 
     // MEMORY MANAGEMENT
@@ -473,6 +474,7 @@ export function bb(ctx: Context, sourceInput: any, lengthInput: any, multInput: 
     }
 
     if (state.buffer.length < length) return [NaN, NaN, NaN];
+    if (state.nanCount > 0) return [NaN, NaN, NaN];
 
     const mean = state.sum / length;
     const dev = Math.sqrt(Math.max(0, (state.sumSq / length) - (mean * mean)));
@@ -705,7 +707,16 @@ export function stoch(ctx: Context, sourceInput: any, highInput: any, lowInput: 
 export function valuewhen(ctx: Context, conditionInput: any, sourceInput: any, occurrenceInput: any): number {
     const condition = val(conditionInput);
     const source = val(sourceInput);
-    const occurrence = Math.floor(val(occurrenceInput));
+    // `occurrence` is optional and defaults to 0. The local `val()` maps an
+    // omitted argument to NaN, and `history[NaN]` is `undefined` — which used
+    // to come back from the 2-argument call as a JS undefined. Read the raw
+    // argument first so an omitted one is the default 0, while an explicit
+    // `na` still yields na.
+    const raw = occurrenceInput === null || occurrenceInput === undefined
+        ? undefined
+        : (typeof occurrenceInput.valueOf === "function" ? occurrenceInput.valueOf() : occurrenceInput);
+    const occurrence = raw === undefined ? 0 : Math.floor(Number(raw));
+    if (Number.isNaN(occurrence)) return NaN;
     
     const state = ctx.getPersistentState<ValueWhenState>(() => ({ history: [] }));
 
@@ -1461,10 +1472,12 @@ export function tr(ctx: Context, handle_na?: any): number {
     // The `tr` variable is `ta.tr(false)`: na on the first bar, which has no previous close; only
     // `ta.tr(true)` falls back to high - low there. TradingView: rma(tr, n)-based ADX strategies at v2
     // (n330), v3 (n311), v4 (n279) and v5 (n144) trade on the bar after ours otherwise, from Jan 1.
-    if (ctx.currentBarIndex < 1 && !(handle_na !== undefined && val(handle_na))) return NaN;
     const state = ctx.getPersistentState<{ prevClose: number }>(() => ({ prevClose: NaN }));
     const prevC = isNaN(state.prevClose) ? ctx.close : state.prevClose;
     state.prevClose = ctx.close;
+    // Bar 0 is na for the getter, but prevClose is still recorded so bar 1's
+    // range measures the gap from bar 0's close (v1-v3 path).
+    if (ctx.currentBarIndex < 1 && !(handle_na !== undefined && val(handle_na))) return NaN;
     if (ctx.profile.version >= 4) return rangeFromPreviousBar(ctx);
     return Math.max(
         ctx.high - ctx.low,
@@ -1677,7 +1690,8 @@ export function sum(ctx: Context, sourceInput: any, lengthInput: any): number {
 export function fixnan(ctx: Context, xInput: any): number {
     const x = val(xInput);
     const state = ctx.getPersistentState<{ last: number }>(() => ({ last: NaN }));
-    if (!isNaN(x)) {
+    // Non-finite counts as `na` here, as `na()` treats it: fixnan(1/0) is na, not Infinity.
+    if (Number.isFinite(x)) {
         state.last = x;
         return x;
     }
@@ -1817,7 +1831,13 @@ export function kc(
     // which branch is taken — reading it conditionally would leave its history
     // with holes on the bars the other branch was chosen.
     const trueRange = sub(ctx, "kc_tr", () => tr(ctx, true));
-    const span = useTrueRangeInput === false ? ctx.high - ctx.low : trueRange;
+    // The flag arrives wrapped (a Series, an input value) unless the script
+    // passed the literal `false`; compare the unwrapped value. (`val()` here
+    // would Number() it — `false` becomes 0, and type-checks as number.)
+    const flag = useTrueRangeInput !== null && useTrueRangeInput !== undefined
+        && typeof useTrueRangeInput.valueOf === "function"
+        ? useTrueRangeInput.valueOf() : useTrueRangeInput;
+    const span = flag === false ? ctx.high - ctx.low : trueRange;
     const width = sub(ctx, "kc_span", () => ema(ctx, span, length));
 
     return [basis, basis + width * mult, basis - width * mult];
@@ -1911,14 +1931,19 @@ export function dmi(ctx: Context, diLengthInput: any, adxSmoothingInput: any): [
     state.prevHigh = ctx.high;
     state.prevLow = ctx.low;
 
-    const plusDM = isNaN(up) ? 0 : (up > down && up > 0 ? up : 0);
-    const minusDM = isNaN(down) ? 0 : (down > up && down > 0 ? down : 0);
+    // TradingView's reference `pine_dmi`: na on bar 0 (not 0), `ta.tr` (na on
+    // bar 0), and each DI wrapped in fixnan. Feeding 0 for the first bar's DM
+    // seeded the RMA one bar early and drifted ~1% from TradingView.
+    const plusDM = isNaN(up) ? NaN : (up > down && up > 0 ? up : 0);
+    const minusDM = isNaN(down) ? NaN : (down > up && down > 0 ? down : 0);
 
-    const trueRange = sub(ctx, "dmi_tr", () => tr(ctx, true));
+    const trueRange = sub(ctx, "dmi_tr", () => tr(ctx));
     const trur = sub(ctx, "dmi_trur", () => rma(ctx, trueRange, diLength));
 
-    const plus = trur === 0 ? 0 : (100 * sub(ctx, "dmi_plus", () => rma(ctx, plusDM, diLength))) / trur;
-    const minus = trur === 0 ? 0 : (100 * sub(ctx, "dmi_minus", () => rma(ctx, minusDM, diLength))) / trur;
+    const plusRaw = trur === 0 ? 0 : (100 * sub(ctx, "dmi_plus", () => rma(ctx, plusDM, diLength))) / trur;
+    const minusRaw = trur === 0 ? 0 : (100 * sub(ctx, "dmi_minus", () => rma(ctx, minusDM, diLength))) / trur;
+    const plus = sub(ctx, "dmi_fix_plus", () => fixnan(ctx, plusRaw));
+    const minus = sub(ctx, "dmi_fix_minus", () => fixnan(ctx, minusRaw));
 
     const total = plus + minus;
     const dx = Math.abs(plus - minus) / (total === 0 ? 1 : total);

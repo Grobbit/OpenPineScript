@@ -348,7 +348,12 @@ export class V6ToJsVisitor extends V5ToJsVisitor {
   }
 
   override visitIf_expr(ctx: any): string {
-    this.enforceBoolCondition(ctx.ternary_expr());
+    // Walk the whole `else if` chain: each nested arm's condition is a
+    // condition too, and the v4 emitter that renders the chain never calls
+    // visitIf_expr for it (so `else if 5` used to compile).
+    for (let arm: any = ctx; arm; arm = arm.if_expr?.()) {
+      this.enforceBoolCondition(arm.ternary_expr());
+    }
     this.enforceUniqueIfHasElse(ctx);
     return super.visitIf_expr(ctx);
   }
@@ -464,14 +469,19 @@ export class V6ToJsVisitor extends V5ToJsVisitor {
       if (!next) break;
       node = next;
     }
-    const tail = this.blockTail(ctx.stmts_block(0));
-    if (tail && isUniqueConstant(tail)) {
-      throw this.err(
-        ctx,
-        `this 'if' returns '${unwrap(tail).getText()}', a value of a unique type, ` +
-        `and has no 'else'. Pine Script v6 requires one: the missing branch would be ` +
-        `'na', which a unique type cannot hold.`,
-      );
+    // Any arm's tail may carry the unique value, not just the first arm's.
+    let arm: any = ctx;
+    while (arm) {
+      const tail = this.blockTail(arm.stmts_block(0));
+      if (tail && isUniqueConstant(tail)) {
+        throw this.err(
+          ctx,
+          `this 'if' returns '${unwrap(tail).getText()}', a value of a unique type, ` +
+          `and has no 'else'. Pine Script v6 requires one: the missing branch would be ` +
+          `'na', which a unique type cannot hold.`,
+        );
+      }
+      arm = arm.if_expr?.();
     }
   }
 

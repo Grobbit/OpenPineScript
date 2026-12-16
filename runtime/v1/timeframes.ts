@@ -88,7 +88,15 @@ export function periodEnd(openTime: number, resolution: string): number {
     const d = new Date(openTime);
     if (unit === "D") d.setUTCDate(d.getUTCDate() + count);
     else if (unit === "W") d.setUTCDate(d.getUTCDate() + count * 7);
-    else d.setUTCMonth(d.getUTCMonth() + count);
+    else {
+        // Clamp at the end of the target month: setUTCMonth(+1) on Jan 31 rolls
+        // over to Mar 2/3 instead of Feb 28/29.
+        const day = d.getUTCDate();
+        d.setUTCDate(1);
+        d.setUTCMonth(d.getUTCMonth() + count);
+        const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+        d.setUTCDate(Math.min(day, last));
+    }
     return d.getTime();
 }
 

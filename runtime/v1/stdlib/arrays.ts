@@ -319,9 +319,20 @@ export const array = {
      */
     fill: (id: any, value: any, index_from: any = 0, index_to: any = undefined) => {
         const a = arr(id, "fill");
-        const from = Number(val(index_from)) || 0;
-        const to = index_to === undefined || val(index_to) === undefined
-            ? a.length : Number(val(index_to));
+        // Bounds-check like the other index-taking functions: a negative or
+        // out-of-range index used to reach JS `Array.fill` (from-end semantics /
+        // silent no-op) and `na` became 0.
+        const n = a.length;
+        const fromRaw = val(index_from);
+        const from = fromRaw === undefined || fromRaw === null ? 0 : Math.trunc(Number(fromRaw));
+        if (!Number.isFinite(from) || from < 0 || from > n) {
+            throw new Error(`In 'array.fill()' function. Index ${String(fromRaw)} is out of bounds, array size is ${n}.`);
+        }
+        const toRaw = index_to === undefined ? undefined : val(index_to);
+        const to = toRaw === undefined || toRaw === null ? n : Math.trunc(Number(toRaw));
+        if (!Number.isFinite(to) || to < 0 || to > n) {
+            throw new Error(`In 'array.fill()' function. Index ${String(toRaw)} is out of bounds, array size is ${n}.`);
+        }
         a.fill(val(value), from, to);
         return a;
     },
@@ -372,12 +383,35 @@ export const array = {
         const desc = String(val(order) ?? "asc").includes("desc");
         // v6, April 2026: an array of objects sorts by `sort_field`.
         if (byField(ctx, a)) {
-            a.sort((x, y) => (desc ? -1 : 1) * compareKeys(sortKey(x, sort_field), sortKey(y, sort_field)));
+            const keys = a.map(x => sortKey(x, sort_field));
+            const isNa = (k: any) => k === null || k === undefined || (typeof k === "number" && Number.isNaN(k));
+            // Stable ascending with na LAST, then reversed for descending —
+            // the same order `sort_indices` returns and documents.
+            const idx = keys.map((_, i) => i).sort((i, j) => {
+                const ni = isNa(keys[i]), nj = isNa(keys[j]);
+                if (ni || nj) return ni === nj ? i - j : ni ? 1 : -1;
+                return compareKeys(keys[i], keys[j]) || i - j;
+            });
+            const out = idx.map(i => a[i]);
+            a.length = 0;
+            a.push(...(desc ? out.reverse() : out));
             return;
         }
-        // Numeric compare, NOT JavaScript's default lexicographic sort — which
-        // would order [2, 10] as [10, 2].
-        a.sort((x, y) => (desc ? num(y) - num(x) : num(x) - num(y)));
+        // Compare through `compareKeys` (strings by code point, numbers
+        // numerically) with `na` last ascending and the reversed order for
+        // descending — NOT `num(x) - num(y)`, which returned NaN for strings
+        // (so a string array was never sorted) and left `na` in place wherever
+        // it happened to be.
+        const isNa = (k: any) => k === null || k === undefined || (typeof k === "number" && Number.isNaN(k));
+        const idx = a.map((_, i) => i).sort((i, j) => {
+            const ki = val(a[i]), kj = val(a[j]);
+            const ni = isNa(ki), nj = isNa(kj);
+            if (ni || nj) return ni === nj ? i - j : ni ? 1 : -1;
+            return compareKeys(ki, kj) || i - j;
+        });
+        const out = idx.map(i => a[i]);
+        a.length = 0;
+        a.push(...(desc ? out.reverse() : out));
     },
 
     /**
@@ -450,17 +484,28 @@ export const array = {
         const f = finite(arr(id, "avg"));
         return f.length ? f.reduce((s, x) => s + x, 0) / f.length : NaN;
     },
+    // Loops, not `Math.min(...f)`: the spread overflows the JS call stack at
+    // ~125,000 elements, and arrays that size are reachable.
     min: (id: any) => {
         const f = finite(arr(id, "min"));
-        return f.length ? Math.min(...f) : NaN;
+        if (!f.length) return NaN;
+        let m = f[0];
+        for (let i = 1; i < f.length; i++) if (f[i] < m) m = f[i];
+        return m;
     },
     max: (id: any) => {
         const f = finite(arr(id, "max"));
-        return f.length ? Math.max(...f) : NaN;
+        if (!f.length) return NaN;
+        let m = f[0];
+        for (let i = 1; i < f.length; i++) if (f[i] > m) m = f[i];
+        return m;
     },
     range: (id: any) => {
         const f = finite(arr(id, "range"));
-        return f.length ? Math.max(...f) - Math.min(...f) : NaN;
+        if (!f.length) return NaN;
+        let lo = f[0], hi = f[0];
+        for (let i = 1; i < f.length; i++) { if (f[i] < lo) lo = f[i]; if (f[i] > hi) hi = f[i]; }
+        return hi - lo;
     },
     median: (id: any) => {
         const f = finite(arr(id, "median")).sort((x, y) => x - y);
@@ -484,14 +529,24 @@ export const array = {
     variance: (ctx: Context, id: any, biased: any = true) => dispersion(ctx, arr(id, "variance"), biased),
     stdev: (ctx: Context, id: any, biased: any = true) => Math.sqrt(dispersion(ctx, arr(id, "stdev"), biased)),
     covariance: (ctx: Context, id1: any, id2: any, biased: any = true) => {
-        const a = finite(arr(id1, "covariance"));
-        const b = finite(arr(id2, "covariance"));
-        const n = Math.min(a.length, b.length);
+        const rawA = arr(id1, "covariance");
+        const rawB = arr(id2, "covariance");
+        if (rawA.length !== rawB.length) {
+            throw new Error(`array.covariance: the arrays must be the same size (${rawA.length} and ${rawB.length}).`);
+        }
+        // Pair by INDEX. Filtering each array independently and then pairing the
+        // survivors misaligns the pairs the moment one series has an `na`.
+        const pairs: Array<[number, number]> = [];
+        for (let i = 0; i < rawA.length; i++) {
+            const x = val(rawA[i]), y = val(rawB[i]);
+            if (Number.isFinite(x) && Number.isFinite(y)) pairs.push([x, y]);
+        }
+        const n = pairs.length;
         if (n < 2) return NaN;
-        const ma = a.slice(0, n).reduce((s, x) => s + x, 0) / n;
-        const mb = b.slice(0, n).reduce((s, x) => s + x, 0) / n;
+        const ma = pairs.reduce((s, p) => s + p[0], 0) / n;
+        const mb = pairs.reduce((s, p) => s + p[1], 0) / n;
         let acc = 0;
-        for (let i = 0; i < n; i++) acc += (a[i] - ma) * (b[i] - mb);
+        for (const [x, y] of pairs) acc += (x - ma) * (y - mb);
         return acc / (dividesByN(ctx, biased) ? n : n - 1);
     },
 

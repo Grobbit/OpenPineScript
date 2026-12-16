@@ -949,6 +949,7 @@ export class Session {
         // profile/pineVersion only inside the try left a failed compile
         // reporting the PREVIOUS script's version through the public field.
         this.js = null; this.ctx = null; this.exec = null;
+        this.lastTick = null;
         this.profile = DEFAULT_PROFILE;
         this.pineVersion = DEFAULT_PROFILE.version;
 
@@ -964,6 +965,7 @@ export class Session {
 
         const ctx = new Context(this.profile);
         applyChart(ctx, this.chart);
+        Object.assign(ctx.userInputs, this.inputValues);
         Object.assign(ctx.propertyOverrides, this.propertyValues);
         // The dry bar runs the script, so `request.currency_rate` must find its series.
         for (const r of this.currencyRates) ctx.provideRequestData("currency_rate", requestKey([r.from, r.to]), r.samples);
@@ -1109,6 +1111,7 @@ export class Session {
         const skipped = cbcHist !== undefined && cbcHist < allCandles.length ? allCandles.length - cbcHist : 0;
         const candles = skipped > 0 ? allCandles.slice(skipped) : allCandles;
         const ctx = new Context(this.profile);
+        this.lastTick = null;
         ctx.repeatingSites = repeating;
         for (const [k, v] of this.seriesLimitSeed) ctx.seriesLimits.set(k, new Map(v));
         applyChart(ctx, this.chart);
@@ -1266,7 +1269,11 @@ export class Session {
         const c = ctx.realtimeBarStates ? (finalCandle ?? this.lastTick) : null;
         if (!ctx.realtimeBarStates && !everyTick) exec();
         if (c) ctx.applyTick(c.time, c.open, c.high, c.low, c.close, c.volume); // rolls back like a tick
-        if (c || (ctx.realtimeBarStates && !everyTick)) {
+        // A close-only strategy's closing execution needs a bar to close: with no
+        // tick there is nothing to replay, and running on the stale ctx appended
+        // a phantom bar (the 'a bar that never ticked has no closing execution'
+        // rule, which this path used to break).
+        if (c) {
             if (!everyTick) ctx.is_new = true;
             ctx.is_confirmed = true;
             exec();

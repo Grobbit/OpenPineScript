@@ -114,8 +114,55 @@ const NOT_A_RETURN_TYPE = new Set([
   "method", "export", "if", "for", "while", "switch", "var", "varip", "type", "enum",
   "import", "return", "else", "and", "or", "not", "to", "by", "in",
 ]);
+
+/**
+ * `source` with comment and string-literal contents replaced by spaces (newlines
+ * kept), so line-anchored regex rules cannot match text that is not code: a
+ * docstring or a `/* … *​/` comment that happens to contain `float f(float x) =>`.
+ */
+function maskNonCode(source: string): string {
+  const out: string[] = [];
+  let i = 0;
+  const n = source.length;
+  const blank = (s: string) => s.replace(/[^\n]/g, " ");
+  while (i < n) {
+    const c = source[i];
+    if (c === "/" && source[i + 1] === "/") {
+      let j = i + 2;
+      while (j < n && source[j] !== "\n" && source[j] !== "\r") j++;
+      out.push(blank(source.slice(i, j)));
+      i = j;
+      continue;
+    }
+    if (c === "/" && source[i + 1] === "*") {
+      let j = i + 2;
+      while (j < n && !(source[j] === "*" && source[j + 1] === "/")) j++;
+      out.push(blank(source.slice(i, Math.min(n, j + 2))));
+      i = Math.min(n, j + 2);
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const triple = source[i + 1] === c && source[i + 2] === c;
+      let j = i + (triple ? 3 : 1);
+      while (j < n) {
+        if (source[j] === "\\") { j += 2; continue; }
+        if (triple) {
+          if (source[j] === c && source[j + 1] === c && source[j + 2] === c) { j += 3; break; }
+        } else if (source[j] === c) { j++; break; }
+        j++;
+      }
+      out.push(blank(source.slice(i, Math.min(n, j))));
+      i = Math.min(n, j);
+      continue;
+    }
+    out.push(c);
+    i++;
+  }
+  return out.join("");
+}
+
 function refuseReturnType(source: string, version: number): void {
-  const lines = source.split(/\r?\n/);
+  const lines = maskNonCode(source).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const m = /^(\s*)([A-Za-z_][\w.]*(?:<[^>()]*>)?(?:\[\])?)\s+([A-Za-z_]\w*)\s*\(.*\)\s*=>/.exec(lines[i]);
     if (!m || NOT_A_RETURN_TYPE.has(m[2])) continue;

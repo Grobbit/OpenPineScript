@@ -385,6 +385,13 @@ interface RuntimeSnapshot {
     drawings: Map<string, Drawing>;
     drawingOrder: Map<Drawing["kind"], string[]>;
     drawingCounter: number;
+    /**
+     * Deep copies of the `var` head values that are mutable containers (array,
+     * map, matrix, UDT). `restoreTo` puts the reference back; without a copy the
+     * object the tick already mutated would be restored mutated, so a `var`
+     * array accumulated once per tick instead of once per bar.
+     */
+    varHeads: Map<string, any>;
 }
 
 /**
@@ -1840,6 +1847,20 @@ export class Context {
         //    for different calls, and a cached entry or argument plan from the
         //    first ran the wrong function with the wrong arguments.
         this.callIds.clear();
+
+        // 10. Per-script configuration and diagnostics: a reused Context must not
+        //     hand the next script the previous one's drawing caps, dropped-arg
+        //     warnings or enum lookup tables, nor leave the live-bar flags set.
+        this.drawingLimits = { line: 50, label: 50, box: 50, polyline: 50, linefill: 50 };
+        this.droppedArguments.clear();
+        this.enumTitles.clear();
+        this.enumMembers.clear();
+        this.is_history = true;
+        this.is_realtime = false;
+        this.is_new = true;
+        this.is_confirmed = false;
+        this.is_last = false;
+        this.load_pass = false;
     }
 
     /**
@@ -3947,7 +3968,21 @@ export class Context {
             drawings: new Map([...this.drawings].map(([k, d]) => [k, cloneDrawing(d)])),
             drawingOrder: new Map([...this.drawingOrder].map(([k, v]) => [k, [...v]])),
             drawingCounter: this.drawingCounter,
+            varHeads: this.snapshotVarHeads(),
         };
+    }
+
+    /** Deep copies of the reference-valued `var` series heads (see RuntimeSnapshot.varHeads). */
+    private snapshotVarHeads(): Map<string, any> {
+        const out = new Map<string, any>();
+        for (const [k, s] of this.vars) {
+            if (!this.varSeries.has(k) || this.varipSeries.has(k)) continue;
+            const head: any = (s as any).headValue?.();
+            if (head === null || typeof head !== "object") continue;
+            try { out.set(k, structuredClone(head)); }
+            catch { /* not cloneable (a proxy/function): leave it on the reference path */ }
+        }
+        return out;
     }
 
     // `scriptOnly` puts back what the SCRIPT owns (series, `var` state, plots)
@@ -3969,7 +4004,12 @@ export class Context {
         // between them is only ever observable here.
         for (const [k, meta] of s.varMeta) {
             if (this.varipSeries.has(k)) continue;
-            this.vars.get(k)?.restoreTo(meta);
+            const series = this.vars.get(k);
+            series?.restoreTo(meta);
+            if (series && s.varHeads.has(k)) {
+                try { (series as any).restoreHeadTo(structuredClone(s.varHeads.get(k))); }
+                catch { /* keep the reference restore */ }
+            }
         }
         // Series created *after* the baseline are simply truncated to empty; the
         // upcoming re-run recreates and overwrites them.
@@ -4495,10 +4535,20 @@ export class Context {
         const sb = this.__sandbox;
         if (!sb) return NaN;
         const P = "opsv2_";
+        // `n` is a poison-pill getter at v4+ and `bar_index` at v1-v3 (each
+        // throws on read), so a name can only be read/saved when it is a plain
+        // data property.
+        const isDataProp = (k: string): boolean => {
+            const d = Object.getOwnPropertyDescriptor(sb, k);
+            return d === undefined || d.get === undefined;
+        };
+        const nIsData = isDataProp(P + "n");
+        const barIsData = isDataProp(P + "bar_index");
         const saved = {
             ctx: sb.ctx,
             open: sb[P + "open"], high: sb[P + "high"], low: sb[P + "low"],
             close: sb[P + "close"], volume: sb[P + "volume"], time: sb[P + "time"],
+            bar_index: barIsData ? sb[P + "bar_index"] : undefined, n: nIsData ? sb[P + "n"] : undefined,
         };
         sb.ctx = sub;
         sb[P + "open"] = sub.vars.get(P + "open");
@@ -4507,6 +4557,12 @@ export class Context {
         sb[P + "close"] = sub.vars.get(P + "close");
         sb[P + "volume"] = sub.vars.get(P + "volume");
         sb[P + "time"] = sub.vars.get(P + "time");
+        // `bar_index` (and its v1–v3 spelling `n`) is the REQUESTED context's
+        // bar counter: without the swap, `request.security(..., bar_index)`
+        // returned the chart's bar index.
+        const subBar = sub.vars.get(P + "bar_index");
+        if (barIsData) sb[P + "bar_index"] = subBar;
+        if (nIsData) sb[P + "n"] = subBar;
         // The chart's series objects themselves follow too, for a reference taken before the swap.
         const redirected: Array<[Series<any>, Series<any> | null]> = [];
         for (const k of ["open", "high", "low", "close", "volume", "time"] as const) {
@@ -4536,6 +4592,8 @@ export class Context {
             sb.ctx = saved.ctx;
             sb[P + "open"] = saved.open; sb[P + "high"] = saved.high; sb[P + "low"] = saved.low;
             sb[P + "close"] = saved.close; sb[P + "volume"] = saved.volume; sb[P + "time"] = saved.time;
+            if (barIsData) sb[P + "bar_index"] = saved.bar_index;
+            if (nIsData) sb[P + "n"] = saved.n;
         }
     }
 }

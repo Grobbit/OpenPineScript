@@ -86,7 +86,11 @@ export function security(
     // call there: the call that run is for hands its value back; any other is
     // requested from that context below.
     const path = ctx.currentCallKey();
-    const key = `${path}|${symbolName}@${resolutionName}`;
+    // Key the cache on the request SHAPE too: a v6 dynamic_requests loop that
+    // varies `lookahead` or `gaps` at one call site must not reuse the first
+    // iteration's series (lookahead_off used to receive lookahead_on's future
+    // data). The expression itself is a closure, so it cannot be part of the key.
+    const key = `${path}|${symbolName}@${resolutionName}|la=${mode}|gaps=${gapsOn ? "on" : "off"}`;
     const own = ctx.contextRunSite(key, expression);
     if (own) return own.value;
 

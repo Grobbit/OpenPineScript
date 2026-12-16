@@ -164,16 +164,30 @@ function splitCsvRow(line: string): string[] {
  *  - Bare date strings ("2024-03-01")
  */
 function normalizeTimestamp(raw: string | number): number {
-    if (typeof raw === "number") {
-        return raw < 1e12 ? raw * 1000 : raw;
-    }
+    const scale = (n: number): number => {
+        // Seconds, ms, microseconds (1e15), nanoseconds (1e18) — the same units
+        // `--data` accepts (`parseCsvTime`), so a compare file is not rejected
+        // for the spelling its data file accepts.
+        if (n < 1e12) return n * 1000;
+        if (n < 1e14) return n;
+        if (n < 1e17) return Math.round(n / 1000);
+        return Math.round(n / 1e6);
+    };
+    if (typeof raw === "number") return scale(raw);
 
     const str = raw.trim();
 
     // Pure integer string → unix timestamp
     if (/^\d+$/.test(str)) {
-        const n = parseInt(str, 10);
-        return n < 1e12 ? n * 1000 : n;
+        return scale(parseInt(str, 10));
+    }
+
+    // A date-time with no zone is UTC, as `parseCsvTime` treats it — never the
+    // machine's local timezone (the same files gave different verdicts on
+    // different machines).
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(str)) {
+        const ms = Date.parse(str.replace(" ", "T") + "Z");
+        if (Number.isFinite(ms)) return ms;
     }
 
     // ISO / date string → parse directly
@@ -297,13 +311,21 @@ function compareChart(
     const colPairs = matchColumns(opsv2IndicatorCols, tvIndicatorCols);
 
     if (colPairs.length === 0) {
-        // No indicator columns to compare — just verify OHLCV alignment
+        // No columns matched. If NEITHER file has indicator columns, that is a
+        // pass (OHLCV alignment only). If one or both DO have columns but none
+        // pair up, report a skip rather than a vacuous pass: TV's indicator
+        // titles rarely match the transpiled plot titles exactly.
+        const neitherSideHasIndicators = opsv2IndicatorCols.length === 0 && tvIndicatorCols.length === 0;
         return {
-            status: "pass",
-            rows_compared: commonTs.length,
+            status: neitherSideHasIndicators ? "pass" : "fail",
+            rows_compared: 0,
             mismatched_rows: 0,
             max_deviation: {},
-            mismatches: [],
+            mismatches: neitherSideHasIndicators ? [] : [{
+                time: "",
+                column: `${opsv2IndicatorCols.join("|")}↔${tvIndicatorCols.join("|")}`,
+                opsv2_value: NaN, tv_value: NaN, deviation: NaN,
+            }],
         };
     }
 
@@ -319,20 +341,29 @@ function compareChart(
             const opsv2Raw = opsv2Row[opsv2Col];
             const tvRaw    = tvRow[tvCol];
 
-            // Skip empty/NaN cells (warming-up bars)
-            if (!opsv2Raw && !tvRaw) continue;
-            if (!opsv2Raw || !tvRaw)  continue;
+            const opsv2Val = opsv2Raw === "" || opsv2Raw === undefined ? NaN : parseFloat(opsv2Raw);
+            const tvVal    = tvRaw === "" || tvRaw === undefined ? NaN : parseFloat(tvRaw);
+            const opsv2Na = Number.isNaN(opsv2Val), tvNa = Number.isNaN(tvVal);
 
-            const opsv2Val = parseFloat(opsv2Raw);
-            const tvVal    = parseFloat(tvRaw);
+            // A cell blank/`NaN`/non-numeric on one side only is a DISAGREEMENT,
+            // not a skip: skipping let "opsv2 NaN vs TV 999" and an all-blank TV
+            // column both report pass with zero cells compared.
+            if (opsv2Na && tvNa) continue;
 
-            if (isNaN(opsv2Val) || isNaN(tvVal)) continue;
+            const label = `${opsv2Col}↔${tvCol}`;
+            if (opsv2Na !== tvNa) {
+                mismatchedTimes.add(ts);
+                mismatches.push({
+                    time: tsToDisplay(ts), column: label,
+                    opsv2_value: opsv2Val, tv_value: tvVal, deviation: NaN,
+                });
+                continue;
+            }
 
             const dev = Math.abs(opsv2Val - tvVal);
-            const label = `${opsv2Col}↔${tvCol}`;
             maxDev[label] = Math.max(maxDev[label] ?? 0, dev);
 
-            if (dev > tolerance) {
+            if (!(dev <= tolerance)) {
                 mismatchedTimes.add(ts);
                 mismatches.push({
                     time:       tsToDisplay(ts),

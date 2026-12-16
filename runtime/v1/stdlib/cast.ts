@@ -70,7 +70,7 @@ export function bool(x: any): boolean | number {
     const v = val(x);
     if (v === null || v === undefined) return NaN;
     if (typeof v === "boolean") return v;
-    if (typeof v === "number") return Number.isNaN(v) ? NaN : v !== 0;
+    if (typeof v === "number") return !Number.isFinite(v) ? NaN : v !== 0;
     if (typeof v === "string") return v.length > 0;
     return true;
 }
@@ -88,7 +88,7 @@ export function bool(x: any): boolean | number {
 export function string(x: any): string | number {
     const v = val(x);
     if (v === null || v === undefined) return NaN;
-    if (typeof v === "number" && Number.isNaN(v)) return NaN;
+    if (typeof v === "number" && !Number.isFinite(v)) return NaN;
     return String(v);
 }
 

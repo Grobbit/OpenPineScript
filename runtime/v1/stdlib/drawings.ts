@@ -348,8 +348,13 @@ export const line = {
      */
     all: (ctx: Context): string[] => ctx.drawingIds("line"),
 
-    copy: (ctx: Context, id: any) =>
-        ctx.newDrawing("line", { ...ctx.getDrawing(id, "line.copy").props }),
+    copy: (ctx: Context, id: any) => {
+        // copy() on an na / deleted drawing is na: spreading the scratch
+        // na-drawing's props created a ghost drawing with `{cells: Map}`.
+        const src = ctx.getDrawing(id, "line.copy");
+        if (src.id === "na") return NaN;
+        return ctx.newDrawing("line", { ...src.props });
+    },
 
     // Style constants.
     style_solid: "solid",
@@ -457,8 +462,11 @@ export const label = {
      */
     all: (ctx: Context): string[] => ctx.drawingIds("label"),
 
-    copy: (ctx: Context, id: any) =>
-        ctx.newDrawing("label", { ...ctx.getDrawing(id, "label.copy").props }),
+    copy: (ctx: Context, id: any) => {
+        const src = ctx.getDrawing(id, "label.copy");
+        if (src.id === "na") return NaN;
+        return ctx.newDrawing("label", { ...src.props });
+    },
 
     style_none: "none",
     style_xcross: "xcross",
@@ -625,8 +633,11 @@ export const box = {
      */
     all: (ctx: Context): string[] => ctx.drawingIds("box"),
 
-    copy: (ctx: Context, id: any) =>
-        ctx.newDrawing("box", { ...ctx.getDrawing(id, "box.copy").props }),
+    copy: (ctx: Context, id: any) => {
+        const src = ctx.getDrawing(id, "box.copy");
+        if (src.id === "na") return NaN;
+        return ctx.newDrawing("box", { ...src.props });
+    },
 
     style_solid: "solid",
     style_dotted: "dotted",

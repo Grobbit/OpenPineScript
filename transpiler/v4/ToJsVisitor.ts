@@ -195,13 +195,21 @@ export class V4ToJsVisitor extends V3ToJsVisitor {
     // self-reference in v4 exactly as it is in v3.
     this.enforceNoSelfReference(ctx.id().getText(), ctx.arith_expr(), ctx);
 
-    const shadowed = this.shadowPending;
+    const shadowed = this.shadowPending || this.shadowsOuterBinding(ctx.id().getText() ?? "", ctx);
     this.shadowPending = false;
     let name = this.visit(ctx.id());
     const value = this.visit(ctx.arith_expr());
     if (shadowed) name = this.shadowedName(ctx.id().getText(), name);
     const key = this.getLocId(ctx as SourceLocated);
     const ip = persistence === "varip" ? ", true" : "";
+
+    // A name declared earlier as a keyword-argument key or a function name is in
+    // the hoisted prologue (`let opsv2_x;`), and a second `let` is a SyntaxError
+    // for `transpile()`/`compileScript()` consumers. Same rule as the base
+    // `visitVar_def`: the prologue owns the binding, this site assigns it.
+    if (!shadowed && this.fnDepth === 0 && this.hoisted.has(ctx.id().getText() ?? "")) {
+      return `${name} = ctx.var_def("${this.seriesKey(name)}", "${key}", () => (${value})${ip})`;
+    }
 
     return `let ${name} = ctx.var_def("${this.seriesKey(name)}", "${key}", () => (${value})${ip})`;
   }

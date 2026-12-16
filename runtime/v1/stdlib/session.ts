@@ -66,8 +66,9 @@ import { opensDay } from "../sessions";
  */
 function isIntraday(ctx: Context): boolean {
     const r = String(ctx.resolution).trim();
-    const n = parseInt(r, 10);
-    return Number.isFinite(n) && String(n) === r;
+    // Minutes are a bare number; seconds are "30S". Both are intraday.
+    if (/^\d+$/.test(r)) return true;
+    return /^\d+S$/i.test(r);
 }
 
 export const session = {

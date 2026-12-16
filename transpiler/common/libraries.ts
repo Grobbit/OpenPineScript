@@ -89,7 +89,9 @@ export function requiredLibraries(
     const path = queue.shift()!;
     if (seen.has(path)) continue;
     seen.add(path);
-    const lib = supplied[path];
+    // Own-property lookup: `supplied["constructor"]` would otherwise be the
+    // Object.prototype function, treated as a supplied library.
+    const lib = Object.prototype.hasOwnProperty.call(supplied, path) ? supplied[path] : undefined;
     if (lib === undefined) missing.push(path);
     else queue.push(...pathsIn(lib));
   }

@@ -43,9 +43,12 @@ try {
   for (const v of versions) {
     const n = v.slice(1);
     const out = join(ROOT, "parser", v, "generated");
+    // Launch the installed antlr-ng runner through THIS node binary: `npx` is a
+    // shell shim and execFileSync cannot start it on Windows (ENOENT).
     execFileSync(
-      "npx",
-      ["antlr-ng", "-Dlanguage=TypeScript", "-o", out, "-l", "false", "-v", "true",
+      process.execPath,
+      [join(ROOT, "node_modules", "antlr-ng", "dist", "cli", "runner.js"),
+       "-Dlanguage=TypeScript", "-o", out, "-l", "false", "-v", "true",
        "--lib", stage, join(stage, `PineV${n}Lexer.g4`), join(stage, `PineV${n}Parser.g4`)],
       { stdio: "inherit", cwd: ROOT },
     );

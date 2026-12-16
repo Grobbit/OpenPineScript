@@ -34,6 +34,20 @@ function lineComments(source: string): string[] {
   while (i < n) {
     const c = source[i];
 
+    // Triple-quoted string (v6 multiline). Its interior lines can legitimately
+    // contain `//@version=...`, so skip the whole literal in one pass.
+    const triple = (c === '"' || c === "'") && source[i + 1] === c && source[i + 2] === c;
+    if (triple) {
+      const quote = c;
+      i += 3;
+      while (i < n) {
+        if (source[i] === "\\") { i += 2; continue; }
+        if (source[i] === quote && source[i + 1] === quote && source[i + 2] === quote) { i += 3; break; }
+        i++;
+      }
+      continue;
+    }
+
     // String literal — Pine strings do not span lines, so a newline also ends it.
     if (c === '"' || c === "'") {
       const quote = c;
@@ -111,7 +125,7 @@ function ownsItsLine(source: string, start: number): boolean {
   for (let k = start - 1; k >= 0; k--) {
     const ch = source[k];
     if (ch === "\n" || ch === "\r") return true;
-    if (ch !== " " && ch !== "\t") return false;
+    if (ch !== " " && ch !== "\t" && ch !== "\uFEFF") return false;
   }
   return true;
 }

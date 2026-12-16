@@ -189,7 +189,10 @@ export class Broker {
         const ctx = this.ctx;
         const rs = this.getRiskState();
         const date = new Date(ctx.time);
-        const day = date.getUTCDate();
+        // The whole UTC DATE, not day-of-month: on monthly bars (all stamped the
+        // 1st) day-of-month never changed, so the daily counters never reset and
+        // the previous day was never settled.
+        const day = date.getUTCFullYear() * 10000 + (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
 
         if (day !== rs.last_day) {
             // Settle the previous day: check if it was a losing day
@@ -1453,14 +1456,53 @@ export class Broker {
             } else if (buying) {
                 // A limit waits for the price to FALL to it, a stop for it to
                 // rise. Either way the open can have passed it already.
-                if (!Number.isNaN(entryLimit) && low <= entryLimit) {
+                //
+                // A STOP-LIMIT (both levels set) is a limit only once its stop
+                // has triggered: test the stop first, and on the path from
+                // there look for the limit. Testing the limit against the whole
+                // bar filled the order at the next open, before the stop level
+                // was ever reached.
+                if (!Number.isNaN(entryLimit) && !Number.isNaN(entryStop)) {
+                    const stp = pathReach(whole, entryStop, true);
+                    if (Number.isFinite(stp)) {
+                        const sub = restOfPath(whole, stp);
+                        // The limit is marketable as soon as the stop triggers:
+                        // fills at the open's side of it (the probed rule for a
+                        // limit the open has passed).
+                        if (sub[0] <= entryLimit) {
+                            price = this.fillPrice(entryLimit, ctx.open, false);
+                            filledOnLimit = true;
+                        } else {
+                            const lim = pathReach(sub, entryLimit, false);
+                            if (Number.isFinite(lim)) {
+                                price = lim === 0 ? sub[0] : entryLimit;
+                                filledOnLimit = true;
+                            }
+                        }
+                    }
+                } else if (!Number.isNaN(entryLimit) && low <= entryLimit) {
                     price = this.fillPrice(entryLimit, ctx.open, false);
                     filledOnLimit = true;
                 } else if (!Number.isNaN(entryStop) && high >= entryStop) {
                     price = this.fillPrice(entryStop, ctx.open, true);
                 }
             } else {
-                if (!Number.isNaN(entryLimit) && high >= entryLimit) {
+                if (!Number.isNaN(entryLimit) && !Number.isNaN(entryStop)) {
+                    const stp = pathReach(whole, entryStop, false);
+                    if (Number.isFinite(stp)) {
+                        const sub = restOfPath(whole, stp);
+                        if (sub[0] >= entryLimit) {
+                            price = this.fillPrice(entryLimit, ctx.open, true);
+                            filledOnLimit = true;
+                        } else {
+                            const lim = pathReach(sub, entryLimit, true);
+                            if (Number.isFinite(lim)) {
+                                price = lim === 0 ? sub[0] : entryLimit;
+                                filledOnLimit = true;
+                            }
+                        }
+                    }
+                } else if (!Number.isNaN(entryLimit) && high >= entryLimit) {
                     price = this.fillPrice(entryLimit, ctx.open, true);
                     filledOnLimit = true;
                 } else if (!Number.isNaN(entryStop) && low <= entryStop) {

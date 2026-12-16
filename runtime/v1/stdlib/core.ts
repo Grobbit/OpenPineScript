@@ -277,7 +277,8 @@ export function safe_ge_na(a: any, b: any): boolean | number {
 // tostring(x): The ONLY casting function in v2
 export function tostring(x: any): string {
     const v = val(x);
-    if (v === null || v === undefined || (typeof v === 'number' && isNaN(v))) {
+    // Non-finite is `na` to this engine (see `na()`), so tostring(1/0) prints NaN.
+    if (v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v))) {
         return "NaN";
     }
     return String(v);
