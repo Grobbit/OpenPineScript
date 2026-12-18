@@ -9,5 +9,7 @@ node_modules/
 *.dev.md
 feed.sh
 
-# Build output. Produced by `npm run build`, published to npm, not committed.
-/dist/
+# Build output. Produced by `npm run build`. Committed in this fork so the
+# repo can be consumed directly as a git dependency (github:Grobbit/OpenPineScript)
+# without a build step. Source maps are large and not needed, so they stay out.
+/dist/**/*.map

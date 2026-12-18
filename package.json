@@ -78,7 +78,6 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
-    "prepare": "npm run generate:parser",
     "build:dist": "node scripts/common/build-dist.mjs",
     "prepublishOnly": "npm run build && npm test"
   },
